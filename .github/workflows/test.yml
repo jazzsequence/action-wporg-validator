@@ -28,11 +28,34 @@ jobs:
           build-dir: tests/validator-fixture
           fail-on: error
 
+  # Exercises install-wordpress.sh's WP-CLI fallback: setup-php without the
+  # wp-cli tool, so the script has to download and PATH it itself.
+  wp-cli-fallback:
+    name: WP-CLI fallback install
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: mysqli
+          coverage: none
+      - name: Assert wp is not preinstalled
+        run: '! command -v wp'
+      - name: Start MySQL
+        run: |
+          sudo systemctl start mysql.service
+          mysql -uroot -proot -e 'CREATE DATABASE IF NOT EXISTS wordpress_test;'
+      - name: Install WordPress via fallback WP-CLI
+        run: bash scripts/install-wordpress.sh
+      - name: Assert fallback wp is on PATH for later steps
+        run: test "$(command -v wp)" = "$RUNNER_TEMP/wp-cli/wp"
+
   # Scheduled runs only: open (or update) a single tracking issue on failure,
   # and close it once the fixture passes again.
   report:
     name: Report fixture status
-    needs: [shellcheck, self-test]
+    needs: [shellcheck, self-test, wp-cli-fallback]
     if: ${{ always() && github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     permissions:
@@ -41,7 +64,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      RESULT: ${{ needs.self-test.result == 'success' && needs.shellcheck.result == 'success' && 'success' || 'failure' }}
+      RESULT: ${{ needs.self-test.result == 'success' && needs.shellcheck.result == 'success' && needs.wp-cli-fallback.result == 'success' && 'success' || 'failure' }}
     steps:
       - name: Open, update or close the tracking issue
         run: |
