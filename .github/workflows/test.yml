@@ -29,10 +29,15 @@ jobs:
           fail-on: error
 
   # Exercises install-wordpress.sh's WP-CLI fallback: setup-php without the
-  # wp-cli tool, so the script has to download and PATH it itself.
+  # wp-cli tool, so the script has to download and PATH it itself. "broken"
+  # puts a failing stub `wp` on PATH first, as a half-finished setup-php would.
   wp-cli-fallback:
-    name: WP-CLI fallback install
+    name: WP-CLI fallback install (${{ matrix.case }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [missing, broken]
     steps:
       - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
@@ -42,6 +47,16 @@ jobs:
           coverage: none
       - name: Assert wp is not preinstalled
         run: '! command -v wp'
+      - name: Put a broken wp on PATH
+        if: matrix.case == 'broken'
+        run: |
+          mkdir -p "$RUNNER_TEMP/stub"
+          printf '#!/bin/sh\necho "stub wp: broken" >&2\nexit 1\n' > "$RUNNER_TEMP/stub/wp"
+          chmod +x "$RUNNER_TEMP/stub/wp"
+          echo "$RUNNER_TEMP/stub" >> "$GITHUB_PATH"
+      - name: Assert the broken stub is what wp resolves to
+        if: matrix.case == 'broken'
+        run: test "$(command -v wp)" = "$RUNNER_TEMP/stub/wp"
       - name: Start MySQL
         run: |
           sudo systemctl start mysql.service
@@ -65,6 +80,9 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       RESULT: ${{ needs.self-test.result == 'success' && needs.shellcheck.result == 'success' && needs.wp-cli-fallback.result == 'success' && 'success' || 'failure' }}
+      SELF_TEST_RESULT: ${{ needs.self-test.result }}
+      SHELLCHECK_RESULT: ${{ needs.shellcheck.result }}
+      FALLBACK_RESULT: ${{ needs.wp-cli-fallback.result }}
     steps:
       - name: Open, update or close the tracking issue
         run: |
@@ -78,11 +96,19 @@ jobs:
             exit 0
           fi
 
+          results="Job results: self-test=$SELF_TEST_RESULT, shellcheck=$SHELLCHECK_RESULT, wp-cli-fallback=$FALLBACK_RESULT"
+          if [ "$SELF_TEST_RESULT" != "success" ]; then
+            hint="Most likely cause: Plugin Check now expects a newer \`Tested up to\` value. Bump it in \`tests/validator-fixture/readme.txt\` (and check the plugin header). If the cause is something else, check the run log for new or changed Plugin Check rules, or a WP-CLI install failure."
+          else
+            hint="The fixture itself passed; see the failing job's log above."
+          fi
           body="The scheduled fixture validation failed: $RUN_URL
 
-          Most likely cause: Plugin Check now expects a newer \`Tested up to\` value. Bump it in \`tests/validator-fixture/readme.txt\` (and check the plugin header). If the cause is something else, check the run log for new or changed Plugin Check rules."
+          $results
+
+          $hint"
           if [ -n "$existing" ]; then
-            gh issue comment "$existing" --body "Still failing: $RUN_URL"
+            gh issue comment "$existing" --body "Still failing: $RUN_URL ($results)"
           else
             gh issue create --label "$label" \
               --title "Scheduled fixture validation is failing" --body "$body"
